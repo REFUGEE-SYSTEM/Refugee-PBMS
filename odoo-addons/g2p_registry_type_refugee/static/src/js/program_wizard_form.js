@@ -350,6 +350,7 @@ class BaseStepWizardFormController extends FormController {
         this.wizardNotification = useService("notification");
         this.wizardOrm = useService("orm");
         this._skipLeaveGuard = false;
+        this._savingDraft = false;
         useSubEnv({
             programWizardNav: {
                 isActive: () => this.isWizardActive(),
@@ -423,21 +424,130 @@ class BaseStepWizardFormController extends FormController {
         return missing;
     }
 
-    async validateBeforeForward(stepIdx = 0, stepLabel = "") {
-        const valid = await this.model.root.checkValidity({ displayNotification: true });
-        if (valid) {
+    _getEligibilityRuleRecords() {
+        const list = this.model?.root?.data?.eligibility_rule_ids;
+        return Array.isArray(list?.records) ? list.records : [];
+    }
+
+    _getBenefitCodeRecords() {
+        const list = this.model?.root?.data?.program_benefit_code_ids;
+        return Array.isArray(list?.records) ? list.records : [];
+    }
+
+    _validateBenefitCodes() {
+        if (this.model?.root?.resModel !== "g2p.program.definition") {
             return { valid: true };
         }
-        const invalidLabels = this._collectInvalidFieldLabels();
-        const details = invalidLabels.length
-            ? `${_t("Missing or invalid required fields")}: ${invalidLabels.join(", ")}`
-            : _t("Please fill in all required fields on this step before continuing.");
-        return {
-            valid: false,
-            stepIndex: stepIdx,
-            stepLabel: stepLabel || `${_t("Step")} ${stepIdx + 1}`,
-            message: details,
-        };
+        const codes = this._getBenefitCodeRecords();
+        if (!codes.length) {
+            return {
+                valid: false,
+                message: _t("Benefit Code is required. Please select at least one Benefit Code before proceeding or saving this program."),
+            };
+        }
+        for (const code of codes) {
+            const data = code?.data || {};
+            if (!data.benefit_code_id) {
+                return {
+                    valid: false,
+                    message: _t("Benefit Code is required for each entry in Program Benefit Codes."),
+                };
+            }
+            if (typeof data.max_quantity === "number" && data.max_quantity <= 0) {
+                return {
+                    valid: false,
+                    message: _t("Maximum Quantity must be greater than zero for the selected Benefit Code."),
+                };
+            }
+        }
+        return { valid: true };
+    }
+
+    _validateEligibilityRules() {
+        if (this.model?.root?.resModel !== "g2p.program.definition") {
+            return { valid: true };
+        }
+        const rules = this._getEligibilityRuleRecords();
+        if (!rules.length) {
+            return {
+                valid: false,
+                message: _t("At least one eligibility rule is required before proceeding or saving this program."),
+            };
+        }
+        for (const rule of rules) {
+            const data = rule?.data || {};
+            const mnemonic = String(data.mnemonic || "").trim();
+            const domain = String(data.pbms_domain || "").trim();
+            if (!mnemonic || !domain || domain === "[]" || domain === "()") {
+                return {
+                    valid: false,
+                    message: _t("Each eligibility rule must have a valid Rule Mnemonic and non-empty Domain condition."),
+                };
+            }
+        }
+        return { valid: true };
+    }
+
+    async validateBeforeForward(stepIdx = undefined, stepLabel = "") {
+        const valid = await this.model.root.checkValidity({ displayNotification: true });
+        if (!valid) {
+            const invalidLabels = this._collectInvalidFieldLabels();
+            const details = invalidLabels.length
+                ? `${_t("Missing or invalid required fields")}: ${invalidLabels.join(", ")}`
+                : _t("Please fill in all required fields on this step before continuing.");
+            return {
+                valid: false,
+                stepIndex: stepIdx,
+                stepLabel: stepLabel || `${_t("Step")} ${(stepIdx ?? 0) + 1}`,
+                message: details,
+            };
+        }
+        const isBenefitCodeStep = String(stepLabel || "").toLowerCase().includes("benefit code");
+        const isEligibilityStep = String(stepLabel || "").toLowerCase().includes("eligibility");
+        const isSubmit = stepIdx === undefined;
+        if (this.model?.root?.resModel === "g2p.program.definition" && (isBenefitCodeStep || isSubmit)) {
+            const benefitCheck = this._validateBenefitCodes();
+            if (!benefitCheck.valid) {
+                return {
+                    valid: false,
+                    stepIndex: stepIdx,
+                    stepLabel: stepLabel || _t("Program Benefit Codes"),
+                    message: benefitCheck.message,
+                };
+            }
+        }
+        if (this.model?.root?.resModel === "g2p.program.definition" && (isEligibilityStep || isSubmit)) {
+            const eligCheck = this._validateEligibilityRules();
+            if (!eligCheck.valid) {
+                return {
+                    valid: false,
+                    stepIndex: stepIdx,
+                    stepLabel: stepLabel || _t("Eligibility Rules"),
+                    message: eligCheck.message,
+                };
+            }
+        }
+        return { valid: true };
+    }
+
+    async saveButtonClicked(params) {
+        if (
+            !this._savingDraft &&
+            this.model?.root?.resModel === "g2p.program.definition" &&
+            this.model?.root?.data?.program_status !== "DRAFT"
+        ) {
+            const benefitCheck = this._validateBenefitCodes();
+            if (!benefitCheck.valid) {
+                this.wizardNotification.add(benefitCheck.message, { type: "danger" });
+                return false;
+            }
+            const eligCheck = this._validateEligibilityRules();
+            if (!eligCheck.valid) {
+                this.wizardNotification.add(eligCheck.message, { type: "danger" });
+                return false;
+            }
+        }
+        return await super.saveButtonClicked(params);
     }
 
     async saveDraft(stepIdx = 0) {
@@ -445,6 +555,7 @@ class BaseStepWizardFormController extends FormController {
             return false;
         }
         this._skipLeaveGuard = true;
+        this._savingDraft = true;
         try {
             if (!this.model.root.data.program_status || this.model.root.data.program_status === "DRAFT") {
                 await this.model.root.update({
@@ -473,6 +584,7 @@ class BaseStepWizardFormController extends FormController {
             }
             return saved;
         } finally {
+            this._savingDraft = false;
             this._skipLeaveGuard = false;
         }
     }
@@ -525,6 +637,9 @@ class BaseStepWizardFormController extends FormController {
     async submitProgram() {
         const validation = await this.validateBeforeForward();
         if (!validation.valid) {
+            if (validation.message) {
+                this.wizardNotification.add(validation.message, { type: "danger" });
+            }
             return false;
         }
         this._skipLeaveGuard = true;

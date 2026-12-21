@@ -34,7 +34,7 @@ class ProgramController(BaseController):
             async with conn.cursor() as cur:
                 await cur.execute(
                     """
-                    SELECT id, program_mnemonic
+                    SELECT id, program_mnemonic, create_date, write_date, program_status
                     FROM g2p_program_definition
                     WHERE COALESCE(active, true) = true
                       AND COALESCE(TRIM(program_mnemonic), '') <> ''
@@ -49,7 +49,14 @@ class ProgramController(BaseController):
                     "value_id": f"PBMS_{prog_id}",
                     "program_mnemonic": mnemonic.strip(),
                     "sort_order": idx,
+                    "create_date": create_dt.date().isoformat() if create_dt else None,
+                    "closing_date": (
+                        write_dt.date().isoformat()
+                        if (status or "").strip().upper() in ("CLOSED", "COMPLETED") and write_dt
+                        else None
+                    ),
+                    "program_status": status or "ACTIVE",
                 }
-                for idx, (prog_id, mnemonic) in enumerate(rows, start=1)
+                for idx, (prog_id, mnemonic, create_dt, write_dt, status) in enumerate(rows, start=1)
             ]
         }

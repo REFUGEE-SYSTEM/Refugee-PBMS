@@ -190,7 +190,11 @@ for spec in PROGRAMS:
     )
     print(f"[seed-programs] Benefit code {bc['benefit_mnemonic']} id={benefit_id} (created={created_bc})")
 
-    prog = spec["program"]
+    prog = dict(spec["program"])
+    prog["program_benefit_code_ids"] = [
+        (0, 0, {"benefit_code_id": benefit_id, "max_quantity": spec["max_quantity"]})
+    ]
+    prog["eligibility_rule_ids"] = [(0, 0, dict(spec["eligibility"]))]
     program_id, created_prog = ensure_record(
         "g2p.program.definition",
         [("program_mnemonic", "=", prog["program_mnemonic"])],

@@ -84,6 +84,11 @@ def beneficiary_list_worker(id: int):
             _logger.debug(
                 f"Constructed sql query for beneficiary list id {id} is: {constructed_query}"
             )
+            if constructed_query is None:
+                raise ValueError(
+                    f"Program {beneficiary_list.program_id} has no eligibility rules configured. "
+                    "At least one eligibility rule is required."
+                )
 
             # Execute the constructed SQL query to fetch registrant details and build BeneficiaryListDetails objects
             total_number_of_registrants = 0

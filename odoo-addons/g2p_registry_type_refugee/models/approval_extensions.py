@@ -12,6 +12,42 @@ def _log_audit(env, event_type, outcome, **kwargs):
         env["g2p.pbms.audit.log"].log_event(event_type, outcome, **kwargs)
 
 
+def _check_program_active_for_cycle_creation(
+    env, program, action_name="create_cycle", list_stage=""
+):
+    """Block creating new cycles/lists unless the programme is Active."""
+    if not program or not program.exists():
+        return
+    status = (program.program_status or "").strip().upper()
+    if program.active and status == "ACTIVE":
+        return
+    status_label = (
+        _("Inactive")
+        if not program.active
+        else (program.program_status or _("Not Active")).replace("_", " ").title()
+    )
+    msg = _(
+        "Cannot create a new cycle or list because programme '%(name)s' is %(status)s (not Active). "
+        "Only Active programmes allow new cycle creation."
+    ) % {
+        "name": program.program_mnemonic or program.display_name,
+        "status": status_label,
+    }
+    _log_audit(
+        env,
+        "access_denied",
+        "DENIED",
+        target_model="g2p.program.definition",
+        target_res_id=program.id,
+        action_name=action_name,
+        reason=msg,
+        program_mnemonic=program.program_mnemonic or "",
+        list_stage=list_stage or "",
+        persist_on_rollback=True,
+    )
+    raise UserError(msg)
+
+
 class G2PWorkflowStageHistoryRefugee(models.Model):
     _inherit = "g2p.workflow.stage.history"
 
@@ -55,6 +91,22 @@ class G2PWorkflowStageHistoryRefugee(models.Model):
 
     @api.model_create_multi
     def create(self, vals_list):
+        for vals in vals_list:
+            prog_id = vals.get("program_id")
+            if not prog_id and vals.get("enrollment_cycle_id"):
+                cyc = self.env["g2p.enrollment.cycle"].sudo().browse(vals["enrollment_cycle_id"])
+                prog_id = cyc.program_id.id if cyc.exists() else False
+            if not prog_id and vals.get("disbursement_cycle_id"):
+                cyc = self.env["g2p.disbursement.cycle"].sudo().browse(vals["disbursement_cycle_id"])
+                prog_id = cyc.program_id.id if cyc.exists() else False
+            if prog_id:
+                prog = self.env["g2p.program.definition"].sudo().browse(prog_id)
+                _check_program_active_for_cycle_creation(
+                    self.env,
+                    prog,
+                    action_name="create_beneficiary_list",
+                    list_stage=vals.get("list_stage") or "",
+                )
         if not _is_system_super_user(self.env) and not self.env.context.get(
             "_pbms_approval_transition"
         ):
@@ -164,6 +216,22 @@ class G2PBeneficiaryListApprovalRefugee(models.Model):
 
     @api.model_create_multi
     def create(self, vals_list):
+        for vals in vals_list:
+            prog_id = vals.get("program_id")
+            if not prog_id and vals.get("enrollment_cycle_id"):
+                cyc = self.env["g2p.enrollment.cycle"].sudo().browse(vals["enrollment_cycle_id"])
+                prog_id = cyc.program_id.id if cyc.exists() else False
+            if not prog_id and vals.get("disbursement_cycle_id"):
+                cyc = self.env["g2p.disbursement.cycle"].sudo().browse(vals["disbursement_cycle_id"])
+                prog_id = cyc.program_id.id if cyc.exists() else False
+            if prog_id:
+                prog = self.env["g2p.program.definition"].sudo().browse(prog_id)
+                _check_program_active_for_cycle_creation(
+                    self.env,
+                    prog,
+                    action_name="create_beneficiary_list",
+                    list_stage=vals.get("list_stage") or "",
+                )
         if not _is_system_super_user(self.env) and not self.env.context.get(
             "_pbms_approval_transition"
         ):
@@ -185,7 +253,20 @@ class G2PBeneficiaryListApprovalRefugee(models.Model):
                         persist_on_rollback=True,
                     )
                     raise AccessError(msg)
-        return super().create(vals_list)
+        records = super().create(vals_list)
+        for rec in records:
+            _log_audit(
+                self.env,
+                "cycle_lifecycle",
+                "ALLOWED",
+                target_model=self._name,
+                target_res_id=rec.id,
+                action_name="create_beneficiary_list",
+                reason=f"Created {rec.list_stage or 'cycle'} list '{rec.mnemonic or 'Version 1'}' (uuid={rec.beneficiary_list_id or '-'})",
+                program_mnemonic=rec.program_id.program_mnemonic if rec.program_id else "",
+                list_stage=rec.list_stage or "",
+            )
+        return records
 
     def write(self, vals):
         protected = {"workflow_approval_status", "list_workflow_status", "approval_date"}
@@ -684,6 +765,26 @@ class G2PBgtaskSummaryWizardApprovalRefugee(models.TransientModel):
 class G2PEnrollmentCycleApprovalRefugee(models.Model):
     _inherit = "g2p.enrollment.cycle"
 
+    @api.model_create_multi
+    def create(self, vals_list):
+        for vals in vals_list:
+            if vals.get("program_id"):
+                prog = self.env["g2p.program.definition"].sudo().browse(vals["program_id"])
+                _check_program_active_for_cycle_creation(
+                    self.env, prog, action_name="create_enrollment_cycle", list_stage="enrollment"
+                )
+        return super().create(vals_list)
+
+    def action_create_new_list(self):
+        for rec in self:
+            _check_program_active_for_cycle_creation(
+                self.env,
+                rec.program_id,
+                action_name="action_create_new_list",
+                list_stage="enrollment",
+            )
+        return super().action_create_new_list()
+
     def write(self, vals):
         if (
             not _is_system_super_user(self.env)
@@ -711,6 +812,26 @@ class G2PEnrollmentCycleApprovalRefugee(models.Model):
 class G2PDisbursementCycleApprovalRefugee(models.Model):
     _inherit = "g2p.disbursement.cycle"
 
+    @api.model_create_multi
+    def create(self, vals_list):
+        for vals in vals_list:
+            if vals.get("program_id"):
+                prog = self.env["g2p.program.definition"].sudo().browse(vals["program_id"])
+                _check_program_active_for_cycle_creation(
+                    self.env, prog, action_name="create_disbursement_cycle", list_stage="disbursement"
+                )
+        return super().create(vals_list)
+
+    def action_create_new_list(self):
+        for rec in self:
+            _check_program_active_for_cycle_creation(
+                self.env,
+                rec.program_id,
+                action_name="action_create_new_list",
+                list_stage="disbursement",
+            )
+        return super().action_create_new_list()
+
     def write(self, vals):
         if (
             not _is_system_super_user(self.env)
@@ -737,6 +858,34 @@ class G2PDisbursementCycleApprovalRefugee(models.Model):
 
 class G2PWorkflowStageDefinitionRefugee(models.Model):
     _inherit = "g2p.workflow.stage.definition"
+
+    @api.model
+    def default_get(self, fields_list):
+        defaults = super().default_get(fields_list)
+        if "stage_number" in fields_list and not defaults.get("stage_number"):
+            defaults["stage_number"] = 1
+        return defaults
+
+    @api.constrains("stage_number")
+    def _check_stage_number_positive(self):
+        for stage in self:
+            if stage.stage_number is None or stage.stage_number <= 0:
+                raise ValidationError(
+                    _("Negative or zero value is not applicable for Stage Number. Please enter a positive number (1 or greater).")
+                )
+
+    @api.onchange("stage_number")
+    def _onchange_stage_number_positive(self):
+        if self.stage_number is not False and self.stage_number is not None and self.stage_number <= 0:
+            self.stage_number = 1
+            return {
+                "warning": {
+                    "title": _("Invalid Stage Number"),
+                    "message": _(
+                        "Negative or zero value is not applicable for Stage Number. Please enter a positive number (1 or greater)."
+                    ),
+                }
+            }
 
     def unlink(self):
         if not self.env.context.get("deleting_parent_program"):

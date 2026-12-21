@@ -190,6 +190,23 @@
                         </tree>
                     </field>
                 </page>
+                <page string="Audit &amp; Logs" name="audit_logs" invisible="list_stage != 'disbursement'">
+                    <div class="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
+                        <div class="d-flex align-items-center gap-2 flex-wrap">
+                            <button name="action_refresh_audit_logs" type="object" string="Refresh" class="btn btn-secondary btn-sm"/>
+                            <button name="action_download_audit_logs_csv" type="object" string="Download CSV" class="btn btn-outline-success btn-sm"/>
+                        </div>
+                    </div>
+                    <group>
+                        <group>
+                            <field name="audit_log_category_filter" string="Log Type"/>
+                        </group>
+                        <group>
+                            <field name="audit_log_search" string="Search" placeholder="Filter by event, actor, status, or details..."/>
+                        </group>
+                    </group>
+                    <field name="audit_logs_html" nolabel="1" readonly="1" widget="html"/>
+                </page>
             </xpath>
         </field>
     </record>

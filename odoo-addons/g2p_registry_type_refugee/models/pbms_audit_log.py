@@ -23,6 +23,8 @@ class G2PPbmsAuditLog(models.Model):
             ("sod_blocked", "Separation of Duties Blocked"),
             ("role_sync", "OIDC / Role Sync"),
             ("program_admin", "Program / Config Action"),
+            ("cycle_lifecycle", "Cycle / List Lifecycle"),
+            ("export_action", "Export / Report Download"),
         ],
         string="Event Type",
         required=True,
