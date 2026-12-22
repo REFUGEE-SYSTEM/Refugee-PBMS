@@ -283,6 +283,20 @@ env.cr.commit()
                 "description": "RBAC Automated Test Programme",
                 "target_registry": "refugees",
                 "program_status": "ACTIVE",
+                "program_benefit_code_ids": [
+                    (0, 0, {"benefit_code_id": bc_id, "max_quantity": 100.0})
+                ],
+                "eligibility_rule_ids": [
+                    (
+                        0,
+                        0,
+                        {
+                            "mnemonic": f"RBAC_RULE_{suffix}",
+                            "target_registry": "refugees",
+                            "pbms_domain": "[('gender', '=', 'FEMALE')]",
+                        },
+                    )
+                ],
             },
         )
         self.cleanup_records.append(("program", prog_id))
@@ -539,11 +553,22 @@ assert settings_menu_id not in alex_menus, "Settings visible to Alex Carter!"
 
 # 3. Create synthetic programme + stages + lists as admin (in uncommitted txn)
 suffix = uuid.uuid4().hex[:6].upper()
+bc = env['g2p.benefit.codes'].with_user(admin).create({
+    'benefit_mnemonic': f'ORM_BC_{suffix}',
+    'benefit_type': 'CASH',
+    'measurement_unit': 'UGX',
+})
 prog = env['g2p.program.definition'].with_user(admin).create({
     'program_mnemonic': f'ORM_RBAC_{suffix}',
     'description': 'ORM RBAC Test',
     'target_registry': 'refugees',
     'program_status': 'ACTIVE',
+    'program_benefit_code_ids': [(0, 0, {'benefit_code_id': bc.id, 'max_quantity': 100.0})],
+    'eligibility_rule_ids': [(0, 0, {
+        'mnemonic': f'ORM_RULE_{suffix}',
+        'target_registry': 'refugees',
+        'pbms_domain': "[('gender', '=', 'FEMALE')]",
+    })],
 })
 disb_grp = env.ref('g2p_pbms.group_disbursement_approval')
 enrol_grp = env.ref('g2p_pbms.group_enrolment_approval')

@@ -25,6 +25,7 @@
             "g2p_registry_type_refugee/static/src/xml/pbms_role_buttons.xml",
             "g2p_registry_type_refugee/static/src/js/pbms_role_buttons.js",
             "g2p_registry_type_refugee/static/src/js/process_monitoring_refresh.js",
+            "g2p_registry_type_refugee/static/src/js/mnemonic_input_guard.js",
         ],
     },
     "installable": True,

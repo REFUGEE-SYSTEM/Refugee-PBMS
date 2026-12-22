@@ -68,6 +68,38 @@ class TestRefugeeAdapter(unittest.TestCase):
         self.assertIsInstance(added, BeneficiaryListSummaryRefugee)
         self.assertEqual(added.target_registry, "refugees")
 
+    def test_compute_entitlement_statistics_counts_only_positive_entitlements(self):
+        adapter = RegisterRefugee()
+        batch = MagicMock(
+            registrant_details=[
+                {"registrant_id": "r1", "entitlement": {"2": 20.0}, "compute_elements": {}},
+                {"registrant_id": "r2", "entitlement": {"2": 0.0}, "compute_elements": {}},
+                {"registrant_id": "r3", "entitlement": {"2": 15.0}, "compute_elements": {}},
+            ]
+        )
+        bg_session = MagicMock()
+        bg_session.query.return_value.filter_by.return_value.all.return_value = [batch]
+        sr_session = MagicMock()
+
+        entitled_count = adapter.compute_entitlement_statistics("bl-1", bg_session, sr_session)
+        self.assertEqual(entitled_count, 2)
+        bg_session.execute.assert_called_once()
+
+    def test_compute_entitlement_statistics_zero_entitlements(self):
+        adapter = RegisterRefugee()
+        batch = MagicMock(
+            registrant_details=[
+                {"registrant_id": "r1", "entitlement": {"2": 0.0}, "compute_elements": {}},
+                {"registrant_id": "r2", "entitlement": {}, "compute_elements": {}},
+            ]
+        )
+        bg_session = MagicMock()
+        bg_session.query.return_value.filter_by.return_value.all.return_value = [batch]
+        sr_session = MagicMock()
+
+        entitled_count = adapter.compute_entitlement_statistics("bl-zero", bg_session, sr_session)
+        self.assertEqual(entitled_count, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

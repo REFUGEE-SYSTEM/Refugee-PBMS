@@ -1,6 +1,8 @@
+import base64
 from datetime import datetime, timezone
 import json
 import logging
+import re
 import requests
 import time
 
@@ -8,7 +10,8 @@ from odoo import _, api, fields, models
 from odoo.addons.g2p_pbms_program_access.models.program_definition import (
     G2PProgramDefinition as ProgramAccessDefinition,
 )
-from odoo.exceptions import AccessError, UserError
+from odoo.exceptions import AccessError, UserError, ValidationError
+from odoo.tools.safe_eval import safe_eval
 
 from .cycle_tabs_and_status_helper import (
     build_disbursement_list_rows,
@@ -24,6 +27,12 @@ from .process_monitoring_helper import (
     render_monitoring_html,
 )
 from .final_report_helper import build_final_report_payload
+from .cycle_audit_logs_helper import (
+    collect_cycle_audit_logs,
+    export_audit_logs_csv,
+    filter_audit_entries,
+    render_audit_logs_html,
+)
 
 _MONITORING_CACHE = {}
 _MONITORING_CACHE_TTL_SEC = 5.0
@@ -37,6 +46,12 @@ from .program_enhancements_helper import (
     build_unique_copy_mnemonic,
     normalize_program_status_label,
 )
+from .eligibility_validation_helper import (
+    validate_eligibility_domain,
+    validate_program_benefit_codes,
+    validate_program_eligibility_rules,
+)
+from .approval_extensions import _check_program_active_for_cycle_creation
 from .registry_type import G2PRegistryType
 
 _logger = logging.getLogger(__name__)
@@ -63,6 +78,55 @@ LIST_CREATOR_GROUPS = (
     "g2p_pbms.group_program_administration",
     "g2p_pbms.group_program_super_administration",
 )
+
+
+_PROGRAM_MNEMONIC_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _-]*$")
+_RULE_MNEMONIC_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _-]*$")
+_MAX_APPROVED_AGE = 120
+
+
+def _validate_mnemonic_value(value, pattern, error_message):
+    """Validate that a mnemonic string matches the configured naming pattern."""
+    cleaned = (value or "").strip()
+    if not cleaned or not pattern.match(cleaned):
+        raise ValidationError(error_message)
+
+
+def _validate_domain_age(domain_str):
+    """Reject zero, negative, or out-of-range age conditions in PBMS rule domains."""
+    if not domain_str:
+        return
+    try:
+        domain = safe_eval(domain_str)
+    except Exception:
+        return
+    if not isinstance(domain, (list, tuple)):
+        return
+    for item in domain:
+        if not isinstance(item, (list, tuple)) or len(item) != 3:
+            continue
+        field_name, _op, val = item
+        if field_name != "age":
+            continue
+        values = val if isinstance(val, (list, tuple)) else [val]
+        for v in values:
+            num = None
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                num = v
+            elif isinstance(v, str):
+                try:
+                    num = float(v.strip())
+                except ValueError:
+                    num = None
+            if num is not None:
+                if num <= 0:
+                    raise ValidationError(
+                        _("No negative and zero age are applicable. Age must be greater than zero.")
+                    )
+                if num > _MAX_APPROVED_AGE:
+                    raise ValidationError(
+                        _("Age must be within the business-approved range (1 to %s).") % _MAX_APPROVED_AGE
+                    )
 
 
 def _check_any_pbms_group(env, group_xmlids, message, action_name="pbms_action", target_model="g2p.program.definition"):
@@ -156,6 +220,55 @@ class G2PProgramDefinitionRefugee(models.Model):
         sanitize=False,
         store=False,
     )
+
+    @api.constrains("program_mnemonic")
+    def _check_program_mnemonic(self):
+        for rec in self:
+            _validate_mnemonic_value(
+                rec.program_mnemonic,
+                _PROGRAM_MNEMONIC_RE,
+                _(
+                    "Special characters are not applicable. Program Mnemonic allows only letters, "
+                    "numbers, spaces, underscores (_), and hyphens (-), starting with a letter or number."
+                ),
+            )
+
+    @api.constrains("eligibility_rule_ids", "program_status")
+    def _check_eligibility_rules_required(self):
+        if self.env.context.get("pbms_allow_empty_eligibility_rules"):
+            return
+        for rec in self:
+            try:
+                validate_program_eligibility_rules(
+                    rec.program_status,
+                    [
+                        {"mnemonic": r.mnemonic, "pbms_domain": r.pbms_domain}
+                        for r in rec.eligibility_rule_ids
+                    ],
+                    allow_draft=True,
+                )
+            except ValueError as exc:
+                raise ValidationError(_(str(exc))) from exc
+
+    @api.constrains("program_benefit_code_ids", "program_status")
+    def _check_benefit_codes_required(self):
+        if self.env.context.get("pbms_allow_empty_benefit_codes"):
+            return
+        for rec in self:
+            try:
+                validate_program_benefit_codes(
+                    rec.program_status,
+                    [
+                        {
+                            "benefit_code_id": b.benefit_code_id.id,
+                            "max_quantity": b.max_quantity,
+                        }
+                        for b in rec.program_benefit_code_ids
+                    ],
+                    allow_draft=True,
+                )
+            except ValueError as exc:
+                raise ValidationError(_(str(exc))) from exc
 
     @api.depends(
         "program_mnemonic",
@@ -311,6 +424,13 @@ class G2PProgramDefinitionRefugee(models.Model):
             ENROLMENT_CYCLE_CREATOR_GROUPS,
             _("You do not have permission to create enrolment cycles."),
         )
+        for rec in self:
+            _check_program_active_for_cycle_creation(
+                self.env,
+                rec,
+                action_name="action_open_create_cycle_wizard",
+                list_stage="enrollment",
+            )
         return super().action_open_create_cycle_wizard()
 
     def action_open_create_disbursement_cycle_wizard(self):
@@ -319,6 +439,13 @@ class G2PProgramDefinitionRefugee(models.Model):
             DISBURSEMENT_CYCLE_CREATOR_GROUPS,
             _("You do not have permission to create disbursement cycles."),
         )
+        for rec in self:
+            _check_program_active_for_cycle_creation(
+                self.env,
+                rec,
+                action_name="action_open_create_disbursement_cycle_wizard",
+                list_stage="disbursement",
+            )
         return super().action_open_create_disbursement_cycle_wizard()
 
     def copy(self, default=None):
@@ -540,6 +667,44 @@ class G2PEligibilityRuleDefinitionRefugee(models.Model):
         ondelete={"refugees": "cascade"},
     )
 
+    @api.constrains("mnemonic")
+    def _check_rule_mnemonic(self):
+        for rec in self:
+            _validate_mnemonic_value(
+                rec.mnemonic,
+                _RULE_MNEMONIC_RE,
+                _(
+                    "Special characters are not applicable. Rule Mnemonic allows only letters, "
+                    "numbers, spaces, underscores (_), and hyphens (-), starting with a letter or number."
+                ),
+            )
+
+    @api.constrains("pbms_domain")
+    def _check_domain_age(self):
+        for rec in self:
+            try:
+                validate_eligibility_domain(rec.pbms_domain)
+            except ValueError as exc:
+                raise ValidationError(_(str(exc))) from exc
+            _validate_domain_age(rec.pbms_domain)
+
+    def unlink(self):
+        if not self.env.context.get("deleting_parent_program") and not self.env.context.get(
+            "pbms_allow_empty_eligibility_rules"
+        ):
+            for program in self.mapped("program_id"):
+                if program.program_status and program.program_status != "DRAFT":
+                    remaining = program.eligibility_rule_ids - self
+                    if not remaining:
+                        raise ValidationError(
+                            _(
+                                "Cannot remove the last eligibility rule from program '%s'. "
+                                "At least one eligibility rule is required."
+                            )
+                            % (program.program_mnemonic or program.id)
+                        )
+        return super().unlink()
+
 
 class G2PEntitlementRuleDefinitionRefugee(models.Model):
     _inherit = "g2p.entitlement.rule.definition"
@@ -548,6 +713,68 @@ class G2PEntitlementRuleDefinitionRefugee(models.Model):
         selection_add=[("refugees", "Refugees")],
         ondelete={"refugees": "cascade"},
     )
+
+    @api.constrains("quantity")
+    def _check_quantity_positive(self):
+        for rec in self:
+            if rec.quantity <= 0:
+                raise ValidationError(
+                    _("Zero and negative values are not allowed. Quantity must be greater than zero.")
+                )
+
+    @api.constrains("pbms_domain")
+    def _check_domain_age(self):
+        for rec in self:
+            try:
+                validate_eligibility_domain(rec.pbms_domain)
+            except ValueError as exc:
+                raise ValidationError(_(str(exc))) from exc
+            _validate_domain_age(rec.pbms_domain)
+
+    def unlink(self):
+        if not self.env.context.get("deleting_parent_program") and not self.env.context.get(
+            "pbms_allow_empty_eligibility_rules"
+        ):
+            for program in self.mapped("program_id"):
+                if program.program_status and program.program_status != "DRAFT":
+                    remaining = program.eligibility_rule_ids - self
+                    if not remaining:
+                        raise ValidationError(
+                            _(
+                                "Cannot remove the last eligibility rule from program '%s'. "
+                                "At least one eligibility rule is required."
+                            )
+                            % (program.program_mnemonic or program.id)
+                        )
+        return super().unlink()
+
+
+class G2PProgramBenefitCodesRefugee(models.Model):
+    _inherit = "g2p.program.benefit.codes"
+
+    @api.constrains("max_quantity")
+    def _check_max_quantity_positive(self):
+        for rec in self:
+            if rec.max_quantity <= 0:
+                raise ValidationError(
+                    _("Zero and negative values are not allowed. Maximum Quantity must be greater than zero.")
+                )
+
+    def unlink(self):
+        if not self.env.context.get("deleting_parent_program") and not self.env.context.get(
+            "pbms_allow_empty_benefit_codes"
+        ):
+            for program in self.mapped("program_id"):
+                if program.program_status and program.program_status != "DRAFT":
+                    remaining = program.program_benefit_code_ids - self
+                    if not remaining:
+                        raise ValidationError(
+                            _(
+                                "Benefit Code is required. Cannot remove the last Benefit Code from program '%s'."
+                            )
+                            % (program.program_mnemonic or program.id)
+                        )
+        return super().unlink()
 
 
 class G2PPriorityRuleDefinitionRefugee(models.Model):
@@ -714,10 +941,34 @@ class G2PBgtaskSummaryWizardRefugee(models.TransientModel):
         store=False,
     )
 
+    # --- Audit & Logs tab fields ---
+    audit_log_category_filter = fields.Selection(
+        [
+            ("all", "All Logs"),
+            ("governance", "Governance Logs (User & Approvals)"),
+            ("technical", "Technical Logs (System & Bridge)"),
+            ("errors", "Issues & Exceptions Only"),
+        ],
+        string="Log Type",
+        default="all",
+    )
+    audit_log_search = fields.Char(string="Search Audit & Logs")
+    audit_logs_html = fields.Html(
+        string="Audit & Logs",
+        compute="_compute_audit_logs_html",
+        sanitize=False,
+        store=False,
+    )
+
     # --- Part B2: Disbursement List tab fields ---
     is_inkind_program = fields.Boolean(
         string="Is In-Kind Program",
         compute="_compute_is_inkind_program",
+        store=False,
+    )
+    is_program_active = fields.Boolean(
+        string="Is Program Active",
+        compute="_compute_is_program_active",
         store=False,
     )
     disbursement_list_status_filter = fields.Selection(
@@ -779,6 +1030,7 @@ class G2PBgtaskSummaryWizardRefugee(models.TransientModel):
         self._compute_bank_details_fields()
         self._compute_monitoring_fields()
         self._compute_disbursement_list_lines()
+        self._compute_audit_logs_html()
         return True
 
     def action_refresh_monitoring(self):
@@ -787,6 +1039,132 @@ class G2PBgtaskSummaryWizardRefugee(models.TransientModel):
         self.get_monitoring_payload(force_refresh=True)
         self._compute_monitoring_fields()
         return True
+
+    def _get_wizard_program(self):
+        self.ensure_one()
+        if self.beneficiary_list_id:
+            bl = self.env["g2p.beneficiary.list"].sudo().browse(self.beneficiary_list_id)
+            if bl.exists() and bl.program_id:
+                return bl.program_id
+        if self.enrollment_cycle_id:
+            cyc = self.env["g2p.enrollment.cycle"].sudo().browse(self.enrollment_cycle_id)
+            if cyc.exists() and cyc.program_id:
+                return cyc.program_id
+        if self.disbursement_cycle_id:
+            cyc = self.env["g2p.disbursement.cycle"].sudo().browse(self.disbursement_cycle_id)
+            if cyc.exists() and cyc.program_id:
+                return cyc.program_id
+        return self.env["g2p.program.definition"]
+
+    @api.depends("beneficiary_list_id", "enrollment_cycle_id", "disbursement_cycle_id")
+    def _compute_is_program_active(self):
+        for rec in self:
+            prog = rec._get_wizard_program()
+            rec.is_program_active = bool(
+                prog and prog.active and (prog.program_status or "").strip().upper() == "ACTIVE"
+            )
+
+    def action_create_new_version(self):
+        self.ensure_one()
+        prog = self._get_wizard_program()
+        _check_program_active_for_cycle_creation(
+            self.env,
+            prog,
+            action_name="action_create_new_version",
+            list_stage=self.list_stage or "",
+        )
+        return super().action_create_new_version()
+
+    def _get_filtered_audit_entries(self, force_refresh=False):
+        self.ensure_one()
+        if not self.beneficiary_list_id:
+            return [], 0, None
+        bl = self.env["g2p.beneficiary.list"].sudo().browse(self.beneficiary_list_id)
+        if not bl.exists():
+            return [], 0, None
+        if not self.beneficiary_list_uuid and bl.beneficiary_list_id:
+            self.beneficiary_list_uuid = bl.beneficiary_list_id
+        monitoring_payload = None
+        if (self.list_stage or "").lower() == "disbursement" and (
+            self.current_approval_status or ""
+        ).upper() == "APPROVED":
+            try:
+                if not self.disbursement_envelope_line_ids:
+                    self._compute_disbursement_envelope_lines()
+                monitoring_payload = self.get_monitoring_payload(force_refresh=force_refresh)
+            except Exception as exc:
+                _logger.debug("Audit tab monitoring payload fallback: %s", exc)
+        all_entries, discrepancy_info = collect_cycle_audit_logs(
+            self.env, bl, monitoring_payload=monitoring_payload, wizard=self
+        )
+        filtered = filter_audit_entries(
+            all_entries,
+            category=self.audit_log_category_filter or "all",
+            search_text=self.audit_log_search or "",
+        )
+        return filtered, len(all_entries), discrepancy_info
+
+    @api.depends(
+        "beneficiary_list_id",
+        "list_stage",
+        "current_approval_status",
+        "audit_log_category_filter",
+        "audit_log_search",
+    )
+    def _compute_audit_logs_html(self):
+        for rec in self:
+            if (rec.list_stage or "").lower() != "disbursement":
+                rec.audit_logs_html = ""
+                continue
+            filtered, total, discrepancy_info = rec._get_filtered_audit_entries(force_refresh=False)
+            rec.audit_logs_html = render_audit_logs_html(
+                filtered, total, discrepancy_info=discrepancy_info
+            )
+
+    def action_refresh_audit_logs(self):
+        """Refresh Audit & Logs tab (including live Bridge monitoring status)."""
+        self.ensure_one()
+        filtered, total, discrepancy_info = self._get_filtered_audit_entries(force_refresh=True)
+        self.audit_logs_html = render_audit_logs_html(
+            filtered, total, discrepancy_info=discrepancy_info
+        )
+        return True
+
+    def action_download_audit_logs_csv(self):
+        """Export filtered Audit & Logs for this disbursement cycle as CSV."""
+        self.ensure_one()
+        filtered, _total, _discrepancy = self._get_filtered_audit_entries(force_refresh=False)
+        csv_bytes = export_audit_logs_csv(filtered)
+        filename = f"disbursement_audit_logs_list_{self.beneficiary_list_id or self.id}.csv"
+        attachment = self.env["ir.attachment"].sudo().create({
+            "name": filename,
+            "type": "binary",
+            "datas": base64.b64encode(csv_bytes),
+            "mimetype": "text/csv",
+            "res_model": self._name,
+            "res_id": self.id,
+        })
+        if "g2p.pbms.audit.log" in self.env:
+            bl = (
+                self.env["g2p.beneficiary.list"].sudo().browse(self.beneficiary_list_id)
+                if self.beneficiary_list_id
+                else self.env["g2p.beneficiary.list"]
+            )
+            self.env["g2p.pbms.audit.log"].log_event(
+                "export_action",
+                "ALLOWED",
+                target_model="g2p.beneficiary.list",
+                target_res_id=bl.id if bl.exists() else 0,
+                action_name="action_download_audit_logs_csv",
+                reason=f"Exported {len(filtered)} audit/log entries to {filename}",
+                program_mnemonic=bl.program_id.program_mnemonic if bl.exists() and bl.program_id else "",
+                list_stage=self.list_stage or "",
+            )
+        return {
+            "type": "ir.actions.act_url",
+            "url": f"/web/content/{attachment.id}?download=true",
+            "target": "self",
+        }
 
     def action_retry_failed_tasks(self):
         """Reset failed background task flags so Celery re-runs them cleanly."""

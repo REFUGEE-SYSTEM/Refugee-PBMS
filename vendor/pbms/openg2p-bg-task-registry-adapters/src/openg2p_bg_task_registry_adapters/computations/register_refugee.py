@@ -254,14 +254,21 @@ class RegisterRefugee(RegistryInterface):
         )
 
         entitlements: Dict[Any, List[float]] = {}
+        entitled_registrant_ids = set()
 
         for beneficiary_list_detail in beneficiary_list_details:
             for registrant_detail in beneficiary_list_detail.registrant_details:
                 registrant_detail = RegistrantDetails(**registrant_detail)
-                for benefit_code_id, value in registrant_detail.entitlement.items():
+                is_entitled = False
+                for benefit_code_id, value in (registrant_detail.entitlement or {}).items():
                     entitlements.setdefault(benefit_code_id, []).append(value)
+                    if float(value or 0) > 0:
+                        is_entitled = True
+                if is_entitled:
+                    entitled_registrant_ids.add(registrant_detail.registrant_id)
 
         entitlement_stats = self.compute_stats_dict(entitlements)
+        entitled_count = len(entitled_registrant_ids)
 
         bg_task_session.execute(
             update(BeneficiaryListSummaryRefugeeModel)
@@ -270,6 +277,7 @@ class RegisterRefugee(RegistryInterface):
                 == beneficiary_list_id
             )
             .values(
+                number_of_entitlements_processed=entitled_count,
                 total_disbursement_quantity=dict(entitlement_stats["total"]),
                 average_entitlement_per_person=dict(entitlement_stats["average"]),
                 entitlement_amount_q1=dict(entitlement_stats["q1"]),
@@ -277,6 +285,7 @@ class RegisterRefugee(RegistryInterface):
                 entitlement_amount_q3=dict(entitlement_stats["q3"]),
             )
         )
+        return entitled_count
 
     def compute_stats_dict(
         self, entitlements_dict: Dict[Any, List[float]]

@@ -216,14 +216,31 @@
         </field>
     </record>
 
-    <!-- Role-based UI guards: hide cycle and list creation buttons from Approvers -->
+    <!-- Role-based & Active-Program UI guards: hide cycle and list creation buttons from Approvers or inactive programmes -->
     <record id="view_g2p_programs_enrolment_cycles_tree_role_guard" model="ir.ui.view">
         <field name="name">g2p.programs.enrolment.cycles.tree.role.guard</field>
         <field name="model">g2p.program.definition</field>
         <field name="inherit_id" ref="g2p_pbms.view_g2p_programs_enrolment_cycles_tree"/>
         <field name="arch" type="xml">
+            <xpath expr="//field[@name='program_mnemonic']" position="after">
+                <field name="active" column_invisible="1"/>
+                <field name="program_status" string="Program Status" widget="badge"
+                       decoration-info="program_status == 'DRAFT'"
+                       decoration-success="program_status == 'ACTIVE'"
+                       decoration-warning="program_status in ('PAUSED', 'SUSPENDED')"
+                       decoration-muted="program_status in ('CLOSED', 'COMPLETED')"/>
+            </xpath>
             <xpath expr="//button[@name='action_open_create_cycle_wizard']" position="attributes">
                 <attribute name="groups">g2p_pbms.group_enrolment_editor,g2p_pbms.group_enrolment_operation,g2p_pbms.group_program_administration,g2p_pbms.group_program_super_administration</attribute>
+                <attribute name="invisible">not active or program_status != 'ACTIVE' or (latest_enrollment_cycle_id and latest_ec_status not in ('APPROVED', 'REJECTED'))</attribute>
+            </xpath>
+            <xpath expr="//button[@name='action_open_create_cycle_wizard']" position="after">
+                <button name="action_open_create_cycle_wizard" type="object"
+                        string="Programme Not Active"
+                        class="btn-secondary text-muted"
+                        title="Programme is not Active; new enrolment cycles cannot be created."
+                        groups="g2p_pbms.group_enrolment_editor,g2p_pbms.group_enrolment_operation,g2p_pbms.group_program_administration,g2p_pbms.group_program_super_administration"
+                        invisible="active and program_status == 'ACTIVE'"/>
             </xpath>
         </field>
     </record>
@@ -233,8 +250,25 @@
         <field name="model">g2p.program.definition</field>
         <field name="inherit_id" ref="g2p_pbms.view_g2p_programs_disbursement_cycles_tree"/>
         <field name="arch" type="xml">
+            <xpath expr="//field[@name='program_mnemonic']" position="after">
+                <field name="active" column_invisible="1"/>
+                <field name="program_status" string="Program Status" widget="badge"
+                       decoration-info="program_status == 'DRAFT'"
+                       decoration-success="program_status == 'ACTIVE'"
+                       decoration-warning="program_status in ('PAUSED', 'SUSPENDED')"
+                       decoration-muted="program_status in ('CLOSED', 'COMPLETED')"/>
+            </xpath>
             <xpath expr="//button[@name='action_open_create_disbursement_cycle_wizard']" position="attributes">
                 <attribute name="groups">g2p_pbms.group_disbursement_editor,g2p_pbms.group_disbursement_operation,g2p_pbms.group_program_administration,g2p_pbms.group_program_super_administration</attribute>
+                <attribute name="invisible">not active or program_status != 'ACTIVE' or (latest_disbursement_cycle_id and latest_dc_status not in ('APPROVED', 'REJECTED'))</attribute>
+            </xpath>
+            <xpath expr="//button[@name='action_open_create_disbursement_cycle_wizard']" position="after">
+                <button name="action_open_create_disbursement_cycle_wizard" type="object"
+                        string="Programme Not Active"
+                        class="btn-secondary text-muted"
+                        title="Programme is not Active; new disbursement cycles cannot be created."
+                        groups="g2p_pbms.group_disbursement_editor,g2p_pbms.group_disbursement_operation,g2p_pbms.group_program_administration,g2p_pbms.group_program_super_administration"
+                        invisible="active and program_status == 'ACTIVE'"/>
             </xpath>
         </field>
     </record>
@@ -244,11 +278,21 @@
         <field name="model">g2p.bgtask.summary.wizard</field>
         <field name="inherit_id" ref="g2p_pbms.view_g2p_eligibility_summary_wizard_form"/>
         <field name="arch" type="xml">
+            <xpath expr="//header" position="inside">
+                <field name="is_program_active" invisible="1"/>
+            </xpath>
             <xpath expr="//header/button[@name='action_create_new_version'][1]" position="attributes">
                 <attribute name="groups">g2p_pbms.group_beneficiary_list_editor,g2p_pbms.group_enrolment_editor,g2p_pbms.group_enrolment_operation,g2p_pbms.group_program_administration,g2p_pbms.group_program_super_administration</attribute>
+                <attribute name="invisible">not is_program_active</attribute>
             </xpath>
             <xpath expr="//header/button[@name='action_create_new_version'][2]" position="attributes">
                 <attribute name="groups">g2p_pbms.group_beneficiary_list_editor,g2p_pbms.group_disbursement_editor,g2p_pbms.group_disbursement_operation,g2p_pbms.group_program_administration,g2p_pbms.group_program_super_administration</attribute>
+                <attribute name="invisible">not is_program_active</attribute>
+            </xpath>
+            <xpath expr="//sheet" position="before">
+                <div class="alert alert-warning mb-2" role="alert" invisible="is_program_active">
+                    <strong>Programme Not Active:</strong> Creating new cycles or lists is disabled while this programme is Closed, Inactive, Suspended, or Draft. Existing cycles remain viewable.
+                </div>
             </xpath>
         </field>
     </record>
