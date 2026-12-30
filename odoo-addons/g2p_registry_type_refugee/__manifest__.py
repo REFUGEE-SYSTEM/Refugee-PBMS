@@ -9,6 +9,7 @@
     "data": [
         "security/ir.model.access.csv",
         "security/program_access_rules.xml",
+        "data/program_link_cron.xml",
         "views/rule_views.xml",
         "views/program_views.xml",
         "views/approval_views.xml",

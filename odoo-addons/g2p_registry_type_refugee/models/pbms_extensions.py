@@ -752,6 +752,97 @@ class G2PEntitlementRuleDefinitionRefugee(models.Model):
 class G2PProgramBenefitCodesRefugee(models.Model):
     _inherit = "g2p.program.benefit.codes"
 
+    DEFAULT_SPONSOR_BANK_INFO = "#ACCOUNT#1000000001#BRANCH#MAIN#TYPE#CHECKING"
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        records = super().create(vals_list)
+        records._ensure_default_program_links()
+        return records
+
+    def write(self, vals):
+        res = super().write(vals)
+        if "program_id" in vals or "benefit_code_id" in vals:
+            self._ensure_default_program_links()
+        return res
+
+    def _ensure_default_program_links(self):
+        Warehouse = self.env["g2p.warehouse"].sudo()
+        WhLink = self.env["g2p.warehouse.program.benefit.codes"].sudo()
+        Agency = self.env["g2p.agency"].sudo()
+        AgLink = self.env["g2p.agency.program.benefit.codes"].sudo()
+
+        for rec in self:
+            if not rec.program_id or not rec.benefit_code_id:
+                continue
+            btype = (rec.benefit_code_id.benefit_type or "").strip().upper()
+            p_id = rec.program_id.id
+            bc_id = rec.benefit_code_id.id
+
+            if btype == "CASH_DIGITAL":
+                banks = Warehouse.search([("is_sponsor_bank", "=", True)])
+                for bank in banks:
+                    existing = WhLink.search(
+                        [
+                            ("program_id", "=", p_id),
+                            ("benefit_code_id", "=", bc_id),
+                            ("warehouse_id", "=", bank.id),
+                        ],
+                        limit=1,
+                    )
+                    if not existing:
+                        WhLink.create(
+                            {
+                                "program_id": p_id,
+                                "benefit_code_id": bc_id,
+                                "warehouse_id": bank.id,
+                                "additional_info": self.DEFAULT_SPONSOR_BANK_INFO,
+                            }
+                        )
+                    elif not (existing.additional_info or "").strip():
+                        existing.write({"additional_info": self.DEFAULT_SPONSOR_BANK_INFO})
+            elif btype == "COMMODITY":
+                warehouses = Warehouse.search([("is_sponsor_bank", "!=", True)])
+                for wh in warehouses:
+                    existing = WhLink.search(
+                        [
+                            ("program_id", "=", p_id),
+                            ("benefit_code_id", "=", bc_id),
+                            ("warehouse_id", "=", wh.id),
+                        ],
+                        limit=1,
+                    )
+                    if not existing:
+                        WhLink.create(
+                            {
+                                "program_id": p_id,
+                                "benefit_code_id": bc_id,
+                                "warehouse_id": wh.id,
+                            }
+                        )
+                agencies = Agency.search([])
+                for ag in agencies:
+                    existing = AgLink.search(
+                        [
+                            ("program_id", "=", p_id),
+                            ("benefit_code_id", "=", bc_id),
+                            ("agency_id", "=", ag.id),
+                        ],
+                        limit=1,
+                    )
+                    if not existing:
+                        AgLink.create(
+                            {
+                                "program_id": p_id,
+                                "benefit_code_id": bc_id,
+                                "agency_id": ag.id,
+                            }
+                        )
+
+    @api.model
+    def _cron_ensure_default_program_links(self):
+        self.sudo().search([])._ensure_default_program_links()
+
     @api.constrains("max_quantity")
     def _check_max_quantity_positive(self):
         for rec in self:
