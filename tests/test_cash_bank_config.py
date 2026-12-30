@@ -55,10 +55,14 @@ class CashBankConfigTests(unittest.TestCase):
     def test_fix_script_target_info_has_no_asterisks_and_matches_default_config(self):
         import pathlib
 
-        script_text = (
-            pathlib.Path(__file__).resolve().parents[1] / "scripts" / "fix-cash-bank-config.sh"
+        addon_text = (
+            pathlib.Path(__file__).resolve().parents[1]
+            / "odoo-addons"
+            / "g2p_registry_type_refugee"
+            / "models"
+            / "pbms_extensions.py"
         ).read_text()
-        m = re.search(r'TARGET_INFO\s*=\s*"([^"]+)"', script_text)
+        m = re.search(r'DEFAULT_SPONSOR_BANK_INFO\s*=\s*"([^"]+)"', addon_text)
         self.assertIsNotNone(m)
         info = m.group(1)
         self.assertNotIn("*", info)
